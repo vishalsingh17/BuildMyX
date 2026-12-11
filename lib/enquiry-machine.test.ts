@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   enquiryBusy,
+  enquiryPresentation,
   enquiryReducer as reduce,
   initialEnquiryState,
   type EnquiryState,
@@ -171,4 +172,32 @@ test("enquiry-start semantics are once for the persistent draft", () => {
       .started,
     true,
   );
+});
+test("URL interest transitions share edit validation and presentation derives manual copy focus", () => {
+  let state = fail(send(valid()));
+  state = reduce(state, { type: "URL_INTEREST", value: "invalid-interest" });
+  assert.equal(state.values.interest, "ai");
+  assert.equal(state.phase.tag, "deliveryUnconfirmed");
+
+  state = reduce(state, { type: "URL_INTEREST", value: "learning" });
+  assert.equal(state.values.interest, "learning");
+  assert.equal(state.phase.tag, "editing");
+
+  state = reduce(state, {
+    type: "START_COPY",
+    operationId: "copy-1",
+    message: "Prepared message",
+  });
+  state = reduce(state, {
+    type: "COPY_FINISHED",
+    operationId: "copy-1",
+    manual: true,
+  });
+  const view = enquiryPresentation(state);
+  assert.equal(view.manualCopy, true);
+  assert.equal(view.shouldFocusManualCopy, true);
+  assert.equal(view.prepared, "Prepared message");
+
+  const external = initialEnquiryState("https://external.example/enquiry");
+  assert.equal(reduce(external, { type: "RETRY_DISCOVERY" }), external);
 });

@@ -5,6 +5,11 @@ import { components, internal } from "./_generated/api";
 import { enquiryFields, enquiryRecord } from "./enquiryFields";
 import { normalizeEnquiry, validateEnquiry } from "../lib/enquiry-fields";
 import type { Interest } from "../lib/interests";
+import {
+  initialNotificationState,
+  notificationPatch,
+  notificationReducer,
+} from "../lib/notification-machine";
 
 const limits = new RateLimiter(components.rateLimiter, {
   enquiryEmail: {
@@ -63,14 +68,13 @@ export const save = internalMutation({
     )
       return { error: "rateLimited" } as const;
     const now = Date.now();
+    const initialNotification = initialNotificationState(now);
     const enquiryId = await ctx.db.insert("enquiries", {
       ...values,
       interest: values.interest as Interest,
       reference,
       payloadHash,
-      notificationStatus: "unconfigured",
-      notificationAttempts: 0,
-      notificationCheckAt: now,
+      ...notificationPatch(initialNotification),
       expiresAt: now + 30 * DAY,
     });
     try {
@@ -79,13 +83,15 @@ export const save = internalMutation({
         enquiryId,
       });
     } catch {
-      await ctx.db.patch("enquiries", enquiryId, {
-        notificationStatus: "queueError",
-        notificationAttempts: 1,
-        notificationCheckAt: now + 5 * MINUTE,
-        notificationLastError:
-          "Notification could not be queued. Scheduled retry pending.",
+      const failedNotification = notificationReducer(initialNotification, {
+        type: "ENQUEUE_FAILED",
+        now,
       });
+      await ctx.db.patch(
+        "enquiries",
+        enquiryId,
+        notificationPatch(failedNotification),
+      );
     }
     return { saved: true, reference } as const;
   },

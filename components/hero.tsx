@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useReducer } from "react";
+import { useEffect } from "react";
 import {
   heroModes,
   serviceNames,
@@ -12,24 +12,14 @@ import Link from "next/link";
 import { track } from "@/lib/analytics";
 import { Arrow } from "./icons";
 import { useEnquiry } from "./enquiry-provider";
+import { heroSequence as sequence, heroCanRotate } from "@/lib/hero-machine";
 
-import {
-  heroSequence as sequence,
-  heroCanRotate,
-  heroReducer,
-  initialHeroState,
-} from "@/lib/hero-machine";
 export function Hero({
   onInterest,
 }: {
   onInterest: (value: Interest) => void;
 }) {
-  const { heroPreference, setHeroPreference } = useEnquiry();
-  const [state, dispatch] = useReducer(
-    heroReducer,
-    heroPreference,
-    initialHeroState,
-  );
+  const { heroState: state, dispatchHero: dispatch } = useEnquiry();
   const { mode } = state;
   const running = state.intent === "running" && state.motion !== "unresolved";
   const reduced = state.motion !== "standard";
@@ -40,16 +30,18 @@ export function Hero({
     const change = () => dispatch({ type: "MOTION", reduced: media.matches });
     change();
     media.addEventListener("change", change);
-    return () => media.removeEventListener("change", change);
-  }, []);
+    return () => {
+      media.removeEventListener("change", change);
+      dispatch({ type: "UNMOUNT" });
+    };
+  }, [dispatch]);
   useEffect(() => {
     if (!rotating) return;
     const timer = window.setInterval(() => dispatch({ type: "TICK" }), 3900);
     return () => clearInterval(timer);
-  }, [rotating]);
+  }, [rotating, dispatch]);
   const select = (next: Mode) => {
     dispatch({ type: "SELECT", mode: next });
-    setHeroPreference({ mode: next, paused: true });
     onInterest(heroModes[next].interest as Interest);
   };
   return (
@@ -120,11 +112,7 @@ export function Hero({
           type="button"
           className="rotation-control"
           aria-label={running ? "Pause word rotation" : "Resume word rotation"}
-          onClick={() => {
-            const next = heroReducer(state, { type: "TOGGLE" });
-            dispatch({ type: "TOGGLE" });
-            setHeroPreference({ mode, paused: next.intent === "paused" });
-          }}
+          onClick={() => dispatch({ type: "TOGGLE" })}
         >
           <svg
             width="12"
@@ -154,7 +142,6 @@ export function Hero({
             onBlur={() => dispatch({ type: "FOCUS", value: false })}
             onClick={() => {
               dispatch({ type: "PAUSE" });
-              setHeroPreference({ mode, paused: true });
               onInterest(content.interest as Interest);
               track("cta_click", {
                 interest: content.interest as Interest,

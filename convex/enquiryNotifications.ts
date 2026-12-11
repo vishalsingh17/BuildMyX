@@ -1,9 +1,16 @@
 import { Resend, vOnEmailEventArgs, type EmailId } from "@convex-dev/resend";
-import { MINUTE } from "@convex-dev/rate-limiter";
 import { v } from "convex/values";
 import { components, internal } from "./_generated/api";
 import { env, internalMutation } from "./_generated/server";
 import { prepareEnquiry } from "../lib/enquiry-fields";
+import {
+  canCancelNotification,
+  canEnqueueNotification,
+  nextReconcileAction,
+  notificationFromRecord,
+  notificationPatch,
+  notificationReducer,
+} from "../lib/notification-machine";
 
 export function emailClient(): Resend {
   return new Resend(components.resend, {
@@ -19,18 +26,17 @@ export const enqueue = internalMutation({
   returns: v.null(),
   handler: async (ctx, { enquiryId }) => {
     const record = await ctx.db.get("enquiries", enquiryId);
-    if (!record || record.notificationEmailId || record.expiresAt <= Date.now())
-      return null;
+    const now = Date.now();
+    if (!record || record.notificationEmailId) return null;
+    const state = notificationFromRecord(record);
+    if (!canEnqueueNotification(state, record.expiresAt, now)) return null;
     if (
       !env.RESEND_API_KEY?.trim() ||
       !env.ENQUIRY_FROM?.trim() ||
       !env.ENQUIRY_TO?.trim()
     ) {
-      await ctx.db.patch("enquiries", enquiryId, {
-        notificationStatus: "unconfigured",
-        notificationCheckAt: Date.now() + 5 * MINUTE,
-        notificationLastError: undefined,
-      });
+      const next = notificationReducer(state, { type: "CONFIG_MISSING", now });
+      await ctx.db.patch("enquiries", enquiryId, notificationPatch(next));
       return null;
     }
     const emailId = await emailClient().sendEmail(ctx, {
@@ -41,13 +47,12 @@ export const enqueue = internalMutation({
       replyTo: [record.email],
       idempotencyKey: `enquiry-notification:${record._id}`,
     });
-    await ctx.db.patch("enquiries", enquiryId, {
-      notificationStatus: "queued",
-      notificationEmailId: emailId,
-      notificationAttempts: record.notificationAttempts + 1,
-      notificationCheckAt: Date.now() + 5 * MINUTE,
-      notificationLastError: undefined,
+    const next = notificationReducer(state, {
+      type: "ENQUEUED",
+      emailId,
+      now,
     });
+    await ctx.db.patch("enquiries", enquiryId, notificationPatch(next));
     return null;
   },
 });
@@ -63,33 +68,13 @@ export const onEmailEvent = internalMutation({
       )
       .unique();
     if (!record) return null;
-    if (
-      event.type === "email.bounced" ||
-      event.type === "email.complained" ||
-      event.type === "email.failed"
-    ) {
-      await ctx.db.patch("enquiries", record._id, {
-        notificationStatus: "failed",
-        notificationLastError:
-          "Owner email failed, bounced or was marked as spam.",
-      });
-    } else if (
-      event.type === "email.delivered" &&
-      record.notificationStatus !== "failed"
-    ) {
-      await ctx.db.patch("enquiries", record._id, {
-        notificationStatus: "delivered",
-        notificationLastError: undefined,
-      });
-    } else if (
-      event.type === "email.sent" &&
-      record.notificationStatus === "queued"
-    ) {
-      await ctx.db.patch("enquiries", record._id, {
-        notificationStatus: "sent",
-        notificationLastError: undefined,
-      });
-    }
+    const current = notificationFromRecord(record);
+    const next = notificationReducer(current, {
+      type: "WEBHOOK_EVENT",
+      eventType: event.type,
+    });
+    if (next !== current)
+      await ctx.db.patch("enquiries", record._id, notificationPatch(next));
     return null;
   },
 });
@@ -107,11 +92,13 @@ export const reconcile = internalMutation({
         )
         .take(25);
       for (const record of records) {
-        if (record.expiresAt <= now) continue;
-        if (status === "queued" && record.notificationEmailId) {
+        const current = notificationFromRecord(record);
+        const action = nextReconcileAction(current, record.expiresAt, now);
+        if (action === "skip") continue;
+        if (action === "poll" && "emailId" in current) {
           const result = await emailClient().status(
             ctx,
-            record.notificationEmailId as EmailId,
+            current.emailId as EmailId,
           );
           const failed =
             !result ||
@@ -121,39 +108,33 @@ export const reconcile = internalMutation({
             result.status === "failed" ||
             result.status === "bounced" ||
             result.status === "cancelled";
-          const notificationStatus = failed
+          const providerStatus = failed
             ? "failed"
             : result.status === "delivered"
               ? "delivered"
               : result.status === "sent"
                 ? "sent"
                 : "queued";
-          await ctx.db.patch("enquiries", record._id, {
-            notificationStatus,
-            notificationCheckAt: now + 5 * MINUTE,
-            notificationLastError: failed
-              ? "Owner email was not delivered. Review the email service status."
-              : undefined,
+          const next = notificationReducer(current, {
+            type: "STATUS_POLLED",
+            now,
+            providerStatus,
           });
-        } else if (record.notificationAttempts >= 5) {
-          await ctx.db.patch("enquiries", record._id, {
-            notificationStatus: "failed",
-            notificationLastError:
-              "Notification could not be queued after five attempts. The enquiry is saved.",
-          });
-        } else {
+          await ctx.db.patch("enquiries", record._id, notificationPatch(next));
+        } else if (action === "failExhausted") {
+          const next = notificationReducer(current, { type: "EXHAUSTED" });
+          await ctx.db.patch("enquiries", record._id, notificationPatch(next));
+        } else if (action === "enqueue") {
           try {
             await ctx.runMutation(internal.enquiryNotifications.enqueue, {
               enquiryId: record._id,
             });
           } catch {
-            await ctx.db.patch("enquiries", record._id, {
-              notificationStatus: "queueError",
-              notificationAttempts: record.notificationAttempts + 1,
-              notificationCheckAt: now + 5 * MINUTE,
-              notificationLastError:
-                "Notification could not be queued. Scheduled retry pending.",
+            const next = notificationReducer(current, {
+              type: "ENQUEUE_FAILED",
+              now,
             });
+            await ctx.db.patch("enquiries", record._id, notificationPatch(next));
           }
         }
       }
@@ -167,8 +148,10 @@ export const cancel = internalMutation({
   returns: v.null(),
   handler: async (ctx, { enquiryId }) => {
     const record = await ctx.db.get("enquiries", enquiryId);
-    if (record?.notificationEmailId && record.notificationStatus === "queued") {
-      const emailId = record.notificationEmailId as EmailId;
+    if (!record) return null;
+    const state = notificationFromRecord(record);
+    if (canCancelNotification(state) && "emailId" in state) {
+      const emailId = state.emailId as EmailId;
       const status = await emailClient().status(ctx, emailId);
       if (status?.status === "waiting" || status?.status === "queued")
         await emailClient().cancelEmail(ctx, emailId);

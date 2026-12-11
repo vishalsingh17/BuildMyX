@@ -1,9 +1,10 @@
 "use client";
 
-import { useRef, useReducer } from "react";
-import { csv, money } from "@/lib/reporting";
+import { useEffect, useReducer, useRef } from "react";
+import { money } from "@/lib/reporting";
 import { track } from "@/lib/analytics";
 import {
+  exportReportCsv,
   initialReportingState,
   reportingReducer,
 } from "@/lib/reporting-machine";
@@ -19,12 +20,30 @@ export function ReportingDemo() {
   const dirty =
     state.tag === "staleResult" || state.tag === "editedWithoutResult";
   const report = useRef<HTMLDivElement>(null);
+  const focusFrame = useRef<number | null>(null);
+  const pendingUrls = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(() => {
+    const urls = pendingUrls.current;
+    return () => {
+      if (focusFrame.current !== null)
+        cancelAnimationFrame(focusFrame.current);
+      for (const [url, timer] of urls) {
+        clearTimeout(timer);
+        URL.revokeObjectURL(url);
+      }
+      urls.clear();
+    };
+  }, []);
   const edit = (index: number, amount: string) =>
     dispatch({ type: "EDIT", index, amount });
   const run = () => {
     dispatch({ type: "RUN" });
     track("example_run", { resource: "reporting_pipeline" });
-    requestAnimationFrame(() => report.current?.focus());
+    if (focusFrame.current !== null) cancelAnimationFrame(focusFrame.current);
+    focusFrame.current = requestAnimationFrame(() => {
+      focusFrame.current = null;
+      report.current?.focus();
+    });
   };
   const source = (indexes: number[]) => {
     if (state.tag !== "currentResult" || !indexes.length) return;
@@ -32,18 +51,8 @@ export function ReportingDemo() {
     document.getElementById(`source-${indexes[0]}`)?.focus();
   };
   const download = () => {
-    if (!result || dirty) return;
-    const text = csv([
-      ["Period", "Accepted total GBP", "Source rows"],
-      ...result.totals.map((total) => [
-        total.week,
-        (total.pence / 100).toFixed(2),
-        total.sources
-          .map((index) => `${rows[index].id} (row ${index + 1})`)
-          .join("; "),
-      ]),
-      ["Flagged rows", result.flagged.length, "Excluded pending review"],
-    ]);
+    const text = exportReportCsv(state);
+    if (!text) return;
     const url = URL.createObjectURL(
       new Blob([text], { type: "text/csv;charset=utf-8" }),
     );
@@ -51,7 +60,11 @@ export function ReportingDemo() {
     link.href = url;
     link.download = "buildmyx-checked-report.csv";
     link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const timer = setTimeout(() => {
+      pendingUrls.current.delete(url);
+      URL.revokeObjectURL(url);
+    }, 1000);
+    pendingUrls.current.set(url, timer);
     track("resource_download", { resource: "checked_report" });
   };
   return (

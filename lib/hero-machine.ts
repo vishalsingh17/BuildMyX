@@ -16,7 +16,8 @@ export type HeroEvent =
   | { type: "TICK" }
   | { type: "TOGGLE" }
   | { type: "PAUSE" }
-  | { type: "HOVER" | "FOCUS"; value: boolean };
+  | { type: "HOVER" | "FOCUS"; value: boolean }
+  | { type: "UNMOUNT" };
 
 export function initialHeroState(preference: HeroPreference): HeroState {
   return {
@@ -68,6 +69,10 @@ export function heroReducer(state: HeroState, event: HeroEvent): HeroState {
       return { ...state, hovered: event.value };
     case "FOCUS":
       return { ...state, focused: event.value };
+    case "UNMOUNT":
+      return state.hovered || state.focused
+        ? { ...state, hovered: false, focused: false }
+        : state;
     case "TICK": {
       if (!heroCanRotate(state)) return state;
       const next = heroSequence.indexOf(state.mode) + 1;

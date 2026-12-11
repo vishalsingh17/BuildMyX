@@ -1,8 +1,6 @@
 import { siteConfig, type Interest } from "./site-config";
-import {
-  collectorDestination,
-  posthogDestination,
-} from "./analytics-destination";
+import { collectorDestination } from "./analytics-destination";
+import { resolveAnalyticsRoute } from "./analytics-machine";
 
 export type AnalyticsEvent =
   | "page_view"
@@ -80,10 +78,10 @@ function privacyBlocked() {
       .globalPrivacyControl
   );
 }
-function collect(payload: ReturnType<typeof analyticsPayload>) {
-  const endpoint = collectorDestination(siteConfig.analyticsEndpoint);
-  if (!endpoint || !siteConfig.analyticsEnabled || privacyBlocked()) return;
-  void fetch(endpoint, {
+function collect(payload: ReturnType<typeof analyticsPayload>, endpoint?: string) {
+  const destination = endpoint ?? collectorDestination(siteConfig.analyticsEndpoint);
+  if (!destination || !siteConfig.analyticsEnabled || privacyBlocked()) return;
+  void fetch(destination, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     credentials: "omit",
@@ -93,22 +91,29 @@ function collect(payload: ReturnType<typeof analyticsPayload>) {
   }).catch(() => {});
 }
 export function track(event: AnalyticsEvent, props: Props = {}) {
-  if (
-    typeof window === "undefined" ||
-    !events.includes(event) ||
-    privacyBlocked()
-  )
-    return;
+  const isBrowser = typeof window !== "undefined";
+  const route = resolveAnalyticsRoute({
+    isBrowser,
+    knownEvent: events.includes(event),
+    privacyBlocked: isBrowser ? privacyBlocked() : false,
+    analyticsEnabled: siteConfig.analyticsEnabled,
+    posthogToken: siteConfig.posthogToken,
+    posthogHost: siteConfig.posthogHost,
+    analyticsEndpoint: siteConfig.analyticsEndpoint,
+  });
+  if (route.kind === "blocked") return;
   const payload = analyticsPayload(event, window.location.pathname, props);
   window.dispatchEvent(
     new CustomEvent("buildmyx:analytics", { detail: payload }),
   );
-  if (!siteConfig.analyticsEnabled) return;
-  if (posthogDestination(siteConfig.posthogToken, siteConfig.posthogHost)) {
+  if (route.kind === "localOnly") return;
+  if (route.kind === "posthog") {
     void import("./posthog-client")
       .then(({ capturePosthog }) => capturePosthog(payload))
-      .catch(() => collect(payload));
+      .catch(() => {
+        if (route.collectorFallback) collect(payload, route.collectorFallback);
+      });
     return;
   }
-  collect(payload);
+  collect(payload, route.endpoint);
 }

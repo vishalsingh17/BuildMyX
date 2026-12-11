@@ -2,6 +2,14 @@ import { v } from "convex/values";
 import { RateLimiter, MINUTE } from "@convex-dev/rate-limiter";
 import { internalMutation, type MutationCtx } from "./_generated/server";
 import { components, internal } from "./_generated/api";
+import {
+  claimDelivery,
+  deliveryFromRecord,
+  deliveryPatch,
+  nextRateKeyExpiry,
+  transitionDelivery,
+  type DeliveryLeaseEvent,
+} from "../lib/delivery-machine";
 
 const limits = new RateLimiter(components.rateLimiter, {
   enquiries: { kind: "fixed window", rate: 5, period: 10 * MINUTE, start: 0 },
@@ -24,15 +32,28 @@ const claimResult = v.union(
   }),
 );
 const identity = { id: v.string(), token: v.string() };
-const leaseMs = 60_000;
-const retryWindowMs = 23 * 60 * MINUTE;
-const retentionMs = 30 * 24 * 60 * MINUTE;
 
 async function recordFor(ctx: MutationCtx, id: string) {
   return ctx.db
     .query("enquiryDeliveries")
     .withIndex("by_submissionId", (q) => q.eq("submissionId", id))
     .unique();
+}
+
+async function applyLeaseTransition(
+  ctx: MutationCtx,
+  id: string,
+  event: DeliveryLeaseEvent,
+) {
+  const record = await recordFor(ctx, id);
+  if (!record) return false;
+  const { next, accepted } = transitionDelivery(
+    deliveryFromRecord(record),
+    event,
+  );
+  if (!accepted || !next) return false;
+  await ctx.db.patch("enquiryDeliveries", record._id, deliveryPatch(next));
+  return true;
 }
 
 export const allow = internalMutation({
@@ -43,7 +64,7 @@ export const allow = internalMutation({
       .query("enquiryRateKeys")
       .withIndex("by_key", (q) => q.eq("key", key))
       .unique();
-    const expiresAt = Date.now() + 10 * MINUTE;
+    const expiresAt = nextRateKeyExpiry(Date.now());
     if (record)
       await ctx.db.patch("enquiryRateKeys", record._id, { expiresAt });
     else {
@@ -60,106 +81,56 @@ export const claim = internalMutation({
   handler: async (ctx, { id, payloadHash, token }) => {
     const now = Date.now();
     const record = await recordFor(ctx, id);
-    if (record) {
-      if (record.payloadHash !== payloadHash)
-        return { tag: "conflict" } as const;
-      if (record.phase === "submitted")
-        return {
-          tag: "complete",
-          confirmationSent: record.confirmationSent === true,
-        } as const;
-      if (record.leaseUntil > now) return { tag: "pending" } as const;
-      if (now - record._creationTime >= retryWindowMs) {
-        // Never resend an uncertain owner message after provider deduplication may expire.
-        if (record.phase !== "ownerAccepted")
-          return { tag: "expired" } as const;
-        await ctx.db.patch("enquiryDeliveries", record._id, {
-          phase: "submitted",
-          confirmationSent: false,
-          leaseUntil: 0,
-          leaseToken: "",
-        });
-        return { tag: "complete", confirmationSent: false } as const;
-      }
-      const ownerAccepted = record.phase === "ownerAccepted";
-      await ctx.db.patch("enquiryDeliveries", record._id, {
-        leaseToken: token,
-        leaseUntil: now + leaseMs,
-        phase: ownerAccepted ? "ownerAccepted" : "ownerPending",
+    const transition = claimDelivery(
+      record ? deliveryFromRecord(record) : null,
+      { payloadHash, token, now },
+    );
+    if (transition.action === "insert") {
+      await ctx.db.insert("enquiryDeliveries", {
+        submissionId: id,
+        payloadHash: transition.next.payloadHash,
+        ...deliveryPatch(transition.next),
+        expiresAt: transition.next.expiresAt,
       });
-      return { tag: "acquired", ownerAccepted } as const;
+    } else if (transition.action === "patch" && record) {
+      await ctx.db.patch(
+        "enquiryDeliveries",
+        record._id,
+        deliveryPatch(transition.next),
+      );
     }
-    await ctx.db.insert("enquiryDeliveries", {
-      submissionId: id,
-      payloadHash,
-      phase: "ownerPending",
-      leaseToken: token,
-      leaseUntil: now + leaseMs,
-      expiresAt: now + retentionMs,
-    });
-    return { tag: "acquired", ownerAccepted: false } as const;
+    return transition.outcome;
   },
 });
 
 export const acceptOwner = internalMutation({
   args: { ...identity, providerId: v.string() },
   returns: v.boolean(),
-  handler: async (ctx, { id, token, providerId }) => {
-    const record = await recordFor(ctx, id);
-    if (
-      !record ||
-      record.leaseToken !== token ||
-      record.phase !== "ownerPending"
-    )
-      return false;
-    await ctx.db.patch("enquiryDeliveries", record._id, {
-      phase: "ownerAccepted",
-      ownerProviderId: providerId,
-      leaseUntil: Date.now() + leaseMs,
-    });
-    return true;
-  },
+  handler: async (ctx, { id, token, providerId }) =>
+    applyLeaseTransition(ctx, id, {
+      type: "ACCEPT_OWNER",
+      token,
+      providerId,
+      now: Date.now(),
+    }),
 });
 
 export const complete = internalMutation({
   args: { ...identity, confirmationSent: v.boolean() },
   returns: v.boolean(),
-  handler: async (ctx, { id, token, confirmationSent }) => {
-    const record = await recordFor(ctx, id);
-    if (
-      !record ||
-      record.leaseToken !== token ||
-      record.phase !== "ownerAccepted"
-    )
-      return false;
-    await ctx.db.patch("enquiryDeliveries", record._id, {
-      phase: "submitted",
+  handler: async (ctx, { id, token, confirmationSent }) =>
+    applyLeaseTransition(ctx, id, {
+      type: "COMPLETE",
+      token,
       confirmationSent,
-      leaseUntil: 0,
-      leaseToken: "",
-    });
-    return true;
-  },
+    }),
 });
 
 export const uncertain = internalMutation({
   args: identity,
   returns: v.boolean(),
-  handler: async (ctx, { id, token }) => {
-    const record = await recordFor(ctx, id);
-    if (
-      !record ||
-      record.leaseToken !== token ||
-      record.phase !== "ownerPending"
-    )
-      return false;
-    await ctx.db.patch("enquiryDeliveries", record._id, {
-      phase: "ownerUnconfirmed",
-      leaseUntil: 0,
-      leaseToken: "",
-    });
-    return true;
-  },
+  handler: async (ctx, { id, token }) =>
+    applyLeaseTransition(ctx, id, { type: "UNCERTAIN", token }),
 });
 
 export const cleanup = internalMutation({

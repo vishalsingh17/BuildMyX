@@ -1,4 +1,5 @@
 import {
+  csv,
   runReport,
   sampleRows,
   type ReportingResult,
@@ -30,6 +31,29 @@ export function initialReportingState(): ReportingState {
     question: "change",
     highlight: [],
   };
+}
+export type CurrentReportingState = View & {
+  tag: "currentResult";
+  result: ReportingResult;
+};
+export function canExportReport(
+  state: ReportingState,
+): state is CurrentReportingState {
+  return state.tag === "currentResult";
+}
+export function exportReportCsv(state: ReportingState): string | null {
+  if (!canExportReport(state)) return null;
+  return csv([
+    ["Period", "Accepted total GBP", "Source rows"],
+    ...state.result.totals.map((total) => [
+      total.week,
+      (total.pence / 100).toFixed(2),
+      total.sources
+        .map((index) => `${state.rows[index].id} (row ${index + 1})`)
+        .join("; "),
+    ]),
+    ["Flagged rows", state.result.flagged.length, "Excluded pending review"],
+  ]);
 }
 export function reportingReducer(
   state: ReportingState,

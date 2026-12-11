@@ -30,6 +30,7 @@ export type EnquiryState = {
 };
 export type EnquiryEvent =
   | { type: "EDIT"; field: keyof EnquiryValues; value: string }
+  | { type: "URL_INTEREST"; value: string | null }
   | { type: "INVALID"; errors: EnquiryErrors }
   | { type: "START_SEND"; operationId: string; submissionId: string }
   | { type: "SENT"; operationId: string; result: DeliveryResult }
@@ -70,11 +71,52 @@ export function enquiryBusy(state: EnquiryState) {
 export function enquiryBody(values: EnquiryValues) {
   return JSON.stringify(normalizeEnquiry(values));
 }
+export function enquiryPresentation(state: EnquiryState) {
+  const { phase, revision } = state;
+  const busy = enquiryBusy(state);
+  const failed = phase.tag === "deliveryUnconfirmed";
+  const manualCopy = phase.tag === "manualCopy";
+  const prepared =
+    (phase.tag === "copying" ||
+      phase.tag === "copied" ||
+      phase.tag === "manualCopy") &&
+    phase.attempt.revision === revision
+      ? phase.message
+      : "";
+  const status =
+    phase.tag === "submitted"
+      ? phase.result.saved
+        ? `Your enquiry has been received and saved. We’ll review it and get back to you. Reference: ${phase.result.reference}.`
+        : `Your enquiry has been submitted to BuildMyX.${phase.result.confirmationSent ? " A confirmation email has also been sent." : " An email confirmation could not be confirmed; you don’t need to submit again."}${phase.result.reference ? ` Reference: ${phase.result.reference}.` : ""}`
+      : phase.tag === "deliveryUnconfirmed"
+        ? phase.message
+        : phase.tag === "copied"
+          ? "Enquiry copied to your clipboard. It hasn’t been sent. You can also select the message below."
+          : phase.tag === "manualCopy"
+            ? "Your enquiry is ready below. Automatic copying wasn’t available. Select the message and copy it manually; it hasn’t been sent."
+            : "";
+  return {
+    busy,
+    failed,
+    manualCopy,
+    prepared,
+    status,
+    shouldFocusManualCopy: manualCopy && Boolean(prepared),
+  };
+}
 export function enquiryReducer(
   state: EnquiryState,
   event: EnquiryEvent,
 ): EnquiryState {
   switch (event.type) {
+    case "URL_INTEREST":
+      return event.value === null
+        ? state
+        : enquiryReducer(state, {
+            type: "EDIT",
+            field: "interest",
+            value: event.value,
+          });
     case "EDIT": {
       if (state.values[event.field] === event.value) return state;
       if (
@@ -188,6 +230,11 @@ export function enquiryReducer(
     case "STARTED":
       return state.started ? state : { ...state, started: true };
     case "RETRY_DISCOVERY":
+      if (
+        state.capability.tag === "available" &&
+        state.capability.endpoint !== "/api/enquiry"
+      )
+        return state;
       return {
         ...state,
         capability: {

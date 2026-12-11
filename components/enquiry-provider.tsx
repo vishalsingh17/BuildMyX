@@ -9,9 +9,7 @@ import {
   useMemo,
   useReducer,
   useRef,
-  useState,
   type Dispatch,
-  type SetStateAction,
 } from "react";
 import { useSearchParams } from "next/navigation";
 import {
@@ -28,27 +26,27 @@ import {
   type EnquiryState,
   type EnquiryValues,
 } from "@/lib/enquiry-machine";
-import { track } from "@/lib/analytics";
 import {
-  interests,
-  siteConfig,
-  type Interest,
-  type Mode,
-} from "@/lib/site-config";
+  heroReducer,
+  initialHeroState,
+  type HeroEvent,
+  type HeroState,
+} from "@/lib/hero-machine";
+import { track } from "@/lib/analytics";
+import { siteConfig, type Interest } from "@/lib/site-config";
 
 type EnquiryContextValue = {
   state: EnquiryState;
   deliveryEndpoint: string | null;
   interest: Interest;
   setInterest: (value: Interest) => void;
+  syncUrlInterest: (value: string | null) => void;
   updateField: (field: keyof EnquiryValues, value: string) => void;
   submitEnquiry: (copyOnly?: boolean) => Promise<EnquiryErrors | undefined>;
   startEnquiry: () => void;
   retryDelivery: () => void;
-  heroPreference: { mode: "X" | Mode; paused: boolean };
-  setHeroPreference: Dispatch<
-    SetStateAction<{ mode: "X" | Mode; paused: boolean }>
-  >;
+  heroState: HeroState;
+  dispatchHero: Dispatch<HeroEvent>;
 };
 const EnquiryContext = createContext<EnquiryContextValue | null>(null);
 
@@ -82,6 +80,11 @@ export function EnquiryProvider({ children }: { children: React.ReactNode }) {
     siteConfig.enquiryEndpoint,
     initialEnquiryState,
   );
+  const [heroState, dispatchHero] = useReducer(
+    heroReducer,
+    { mode: "X", paused: false },
+    initialHeroState,
+  );
   // Mirrors queued reducer events synchronously, guarding rapid repeated actions.
   const snapshot = useRef(state);
   const transition = useCallback((event: EnquiryEvent) => {
@@ -94,9 +97,10 @@ export function EnquiryProvider({ children }: { children: React.ReactNode }) {
     () => () => operations.current.forEach((controller) => controller.abort()),
     [],
   );
-  const generation = state.capability.generation;
+  const checkingGeneration =
+    state.capability.tag === "checking" ? state.capability.generation : null;
   useEffect(() => {
-    if (siteConfig.enquiryEndpoint) return;
+    if (checkingGeneration === null) return;
     const controller = new AbortController();
     let disposed = false;
     const timeout = setTimeout(() => controller.abort(), 5000);
@@ -114,13 +118,17 @@ export function EnquiryProvider({ children }: { children: React.ReactNode }) {
         if (!disposed)
           transition({
             type: "DISCOVERED",
-            generation,
+            generation: checkingGeneration,
             outcome: result.enabled ? "available" : "copyOnly",
           });
       })
       .catch(() => {
         if (!disposed)
-          transition({ type: "DISCOVERED", generation, outcome: "error" });
+          transition({
+            type: "DISCOVERED",
+            generation: checkingGeneration,
+            outcome: "error",
+          });
       })
       .finally(() => clearTimeout(timeout));
     return () => {
@@ -128,7 +136,7 @@ export function EnquiryProvider({ children }: { children: React.ReactNode }) {
       clearTimeout(timeout);
       controller.abort();
     };
-  }, [generation, transition]);
+  }, [checkingGeneration, transition]);
 
   const updateField = useCallback(
     (field: keyof EnquiryValues, value: string) => {
@@ -140,8 +148,12 @@ export function EnquiryProvider({ children }: { children: React.ReactNode }) {
     (value: Interest) => updateField("interest", value),
     [updateField],
   );
+  const syncUrlInterest = useCallback(
+    (value: string | null) => transition({ type: "URL_INTEREST", value }),
+    [transition],
+  );
   const retryDelivery = useCallback(() => {
-    if (!siteConfig.enquiryEndpoint) transition({ type: "RETRY_DISCOVERY" });
+    transition({ type: "RETRY_DISCOVERY" });
   }, [transition]);
   const startEnquiry = useCallback(() => {
     if (snapshot.current.started) return;
@@ -220,10 +232,6 @@ export function EnquiryProvider({ children }: { children: React.ReactNode }) {
     [transition],
   );
 
-  const [heroPreference, setHeroPreference] = useState<{
-    mode: "X" | Mode;
-    paused: boolean;
-  }>({ mode: "X", paused: false });
   const value = useMemo(
     () => ({
       state,
@@ -231,21 +239,23 @@ export function EnquiryProvider({ children }: { children: React.ReactNode }) {
         state.capability.tag === "available" ? state.capability.endpoint : null,
       interest: state.values.interest,
       setInterest,
+      syncUrlInterest,
       updateField,
       submitEnquiry,
       startEnquiry,
       retryDelivery,
-      heroPreference,
-      setHeroPreference,
+      heroState,
+      dispatchHero,
     }),
     [
       state,
       setInterest,
+      syncUrlInterest,
       updateField,
       submitEnquiry,
       startEnquiry,
       retryDelivery,
-      heroPreference,
+      heroState,
     ],
   );
   return (
@@ -261,11 +271,10 @@ export function EnquiryProvider({ children }: { children: React.ReactNode }) {
 function InterestFromUrl() {
   const search = useSearchParams();
   const value = search.get("interest");
-  const { setInterest } = useEnquiry();
+  const { syncUrlInterest } = useEnquiry();
   useEffect(() => {
-    if (interests.some((item) => item.value === value))
-      setInterest(value as Interest);
-  }, [value, setInterest]);
+    syncUrlInterest(value);
+  }, [value, syncUrlInterest]);
   return null;
 }
 
