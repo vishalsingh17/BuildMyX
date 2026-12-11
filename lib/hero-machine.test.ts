@@ -55,3 +55,17 @@ test("manual selection and saved pause stay paused after remount", () => {
   assert.equal(restored.mode, "Team");
   assert.equal(heroCanRotate(restored), false);
 });
+test("unmount clears ephemeral hover and focus without discarding mode or intent", () => {
+  let state = reduce(initialHeroState({ mode: "AI", paused: false }), {
+    type: "MOTION",
+    reduced: false,
+  });
+  state = reduce(state, { type: "HOVER", value: true });
+  state = reduce(state, { type: "FOCUS", value: true });
+  state = reduce(state, { type: "SELECT", mode: "Career" });
+  state = reduce(state, { type: "UNMOUNT" });
+  assert.equal(state.mode, "Career");
+  assert.equal(state.intent, "paused");
+  assert.equal(state.hovered, false);
+  assert.equal(state.focused, false);
+});

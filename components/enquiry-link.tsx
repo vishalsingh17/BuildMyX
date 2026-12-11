@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef } from "react";
 import type { Interest } from "@/lib/site-config";
 import { useEnquiry } from "./enquiry-provider";
 import { track } from "@/lib/analytics";
@@ -18,6 +19,14 @@ export function EnquiryLink({
 }) {
   const { setInterest } = useEnquiry();
   const pathname = usePathname();
+  const focusFrame = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (focusFrame.current !== null)
+        cancelAnimationFrame(focusFrame.current);
+    },
+    [],
+  );
   return (
     <Link
       href={`/?interest=${interest}#enquire`}
@@ -25,10 +34,14 @@ export function EnquiryLink({
       onClick={() => {
         setInterest(interest);
         track("cta_click", { interest, placement: "service" });
-        if (pathname === "/")
-          requestAnimationFrame(() =>
-            document.getElementById("enquire")?.focus({ preventScroll: true }),
-          );
+        if (pathname === "/") {
+          if (focusFrame.current !== null)
+            cancelAnimationFrame(focusFrame.current);
+          focusFrame.current = requestAnimationFrame(() => {
+            focusFrame.current = null;
+            document.getElementById("enquire")?.focus({ preventScroll: true });
+          });
+        }
       }}
     >
       {children}

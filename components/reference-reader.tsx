@@ -2,7 +2,13 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+} from "react";
 import { Arrow } from "./icons";
 import {
   collectionHref,
@@ -16,26 +22,38 @@ import {
   searchReferenceEntries,
   type ReferenceIndex,
 } from "@/lib/reference-paths";
+import {
+  initialReferenceReaderState,
+  initialReferenceResourceState,
+  referenceReaderReducer,
+  referenceResourceReducer,
+  referenceTopicsOpen,
+  type ReferenceResourceState,
+} from "@/lib/reference-machine";
 import type { ReferenceDocument } from "@/lib/server/reference-content";
 
 const EMPTY_ENTRIES: ReferenceIndex["entries"] = [];
 
-type Resource<T> =
-  | { key: string; status: "loading" }
-  | { key: string; status: "ready"; value: T }
-  | { key: string; status: "error"; missing: boolean; stale: boolean };
-
 /** Abort and key the result so rapid navigation can never display an older page. */
 function useReferenceResource<T>(url: string | null) {
-  const [attempt, setAttempt] = useState(0);
-  const [state, setState] = useState<Resource<T>>({
-    key: url || "",
-    status: "loading",
-  });
+  const [state, dispatch] = useReducer(
+    referenceResourceReducer<T>,
+    url,
+    initialReferenceResourceState<T>,
+  );
+  const current: ReferenceResourceState<T> =
+    state.key === (url || "")
+      ? state
+      : initialReferenceResourceState<T>(url);
+
   useEffect(() => {
-    if (!url) return;
+    dispatch({ type: "SYNC_KEY", key: url || "" });
+  }, [url]);
+
+  useEffect(() => {
+    if (!url || state.key !== url || state.status !== "loading") return;
+    const attempt = state.attempt;
     const controller = new AbortController();
-    setState({ key: url, status: "loading" });
     (async () => {
       try {
         const response = await fetch(url, {
@@ -47,9 +65,10 @@ function useReferenceResource<T>(url: string | null) {
         });
         if (!response.ok) {
           if (!controller.signal.aborted)
-            setState({
+            dispatch({
+              type: "FAIL",
               key: url,
-              status: "error",
+              attempt,
               missing: response.status === 404,
               stale: response.status === 409,
             });
@@ -57,20 +76,24 @@ function useReferenceResource<T>(url: string | null) {
         }
         const value = (await response.json()) as T;
         if (!controller.signal.aborted)
-          setState({ key: url, status: "ready", value });
+          dispatch({ type: "SUCCEED", key: url, attempt, value });
       } catch {
         if (!controller.signal.aborted)
-          setState({ key: url, status: "error", missing: false, stale: false });
+          dispatch({
+            type: "FAIL",
+            key: url,
+            attempt,
+            missing: false,
+            stale: false,
+          });
       }
     })();
     return () => controller.abort();
-  }, [url, attempt]);
+  }, [url, state.key, state.status, state.attempt]);
+
   return {
-    state:
-      state.key === url
-        ? state
-        : ({ key: url || "", status: "loading" } as Resource<T>),
-    retry: () => setAttempt((value) => value + 1),
+    state: current,
+    retry: () => dispatch({ type: "RETRY", key: url || "" }),
   };
 }
 
@@ -90,14 +113,19 @@ export function ReferenceReader({
     : null;
   const index = useReferenceResource<ReferenceIndex>(indexUrl);
   const document = useReferenceResource<ReferenceDocument>(documentUrl);
-  const [query, setQuery] = useState("");
-  const [category, setCategory] = useState("");
-  const [limit, setLimit] = useState(80);
-  const [desktopTopics, setDesktopTopics] = useState(false);
-  const [mobileTopicsOpen, setMobileTopicsOpen] = useState(false);
+  const [reader, dispatch] = useReducer(
+    referenceReaderReducer,
+    undefined,
+    initialReferenceReaderState,
+  );
+  const { query, category, limit } = reader;
+  const desktopTopics = reader.viewport === "desktop";
+  const topicsOpen = referenceTopicsOpen(reader);
+
   useEffect(() => {
     const media = window.matchMedia("(min-width: 801px)");
-    const update = () => setDesktopTopics(media.matches);
+    const update = () =>
+      dispatch({ type: "VIEWPORT_CHANGE", desktop: media.matches });
     update();
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
@@ -133,9 +161,10 @@ export function ReferenceReader({
       } catch {
         return;
       }
-      requestAnimationFrame(() =>
+      const frame = requestAnimationFrame(() =>
         window.document.getElementById(id)?.scrollIntoView(),
       );
+      return () => cancelAnimationFrame(frame);
     }
   }, [loaded, doc.name]);
 
@@ -150,10 +179,9 @@ export function ReferenceReader({
         value={query}
         autoComplete="off"
         placeholder="API, function or guide…"
-        onChange={(event) => {
-          setQuery(event.target.value);
-          setLimit(80);
-        }}
+        onChange={(event) =>
+          dispatch({ type: "SET_QUERY", query: event.target.value })
+        }
       />
       {categories.length > 1 && (
         <>
@@ -161,10 +189,9 @@ export function ReferenceReader({
           <select
             id="reference-topic-category"
             value={category}
-            onChange={(event) => {
-              setCategory(event.target.value);
-              setLimit(80);
-            }}
+            onChange={(event) =>
+              dispatch({ type: "SET_CATEGORY", category: event.target.value })
+            }
           >
             <option value="">All categories</option>
             {categories.map((name) => (
@@ -215,7 +242,7 @@ export function ReferenceReader({
                         ? "noopener noreferrer"
                         : undefined
                     }
-                    onClick={() => setMobileTopicsOpen(false)}
+                    onClick={() => dispatch({ type: "SELECT_TOPIC" })}
                     aria-current={path === entry.path ? "page" : undefined}
                   >
                     <span>
@@ -244,7 +271,7 @@ export function ReferenceReader({
             <button
               type="button"
               className="reference-more"
-              onClick={() => setLimit((value) => value + 80)}
+              onClick={() => dispatch({ type: "SHOW_MORE" })}
             >
               Show 80 more topics
             </button>
@@ -312,10 +339,13 @@ export function ReferenceReader({
           >
             <details
               className="reference-topic-disclosure"
-              open={desktopTopics || mobileTopicsOpen}
+              open={topicsOpen}
               onToggle={(event) => {
                 if (!desktopTopics)
-                  setMobileTopicsOpen(event.currentTarget.open);
+                  dispatch({
+                    type: "TOGGLE_MOBILE_TOPICS",
+                    open: event.currentTarget.open,
+                  });
               }}
             >
               <summary>Browse & search topics</summary>

@@ -4,9 +4,14 @@ import {
   posthogEventName,
   posthogOptions,
 } from "./posthog-config";
+import {
+  initialPosthogSdkState,
+  posthogSdkReducer,
+} from "./analytics-machine";
 import { siteConfig } from "./site-config";
 import type { analyticsPayload } from "./analytics";
-let initialized = false;
+
+let sdkState = initialPosthogSdkState();
 
 /** Lazy-loaded only when the owner has supplied a public token and matching host. */
 export function capturePosthog(payload: ReturnType<typeof analyticsPayload>) {
@@ -23,12 +28,16 @@ export function capturePosthog(payload: ReturnType<typeof analyticsPayload>) {
     siteConfig.posthogHost,
   );
   if (!destination) return;
-  if (!initialized) {
+  if (sdkState.tag === "uninitialized") {
     posthog.init(
       destination.token,
       posthogOptions(destination.host, window.location.origin),
     );
-    initialized = true;
+    sdkState = posthogSdkReducer(sdkState, {
+      type: "INITIALIZE",
+      host: destination.host,
+      token: destination.token,
+    });
   }
   const { event, ...properties } = payload;
   posthog.capture(posthogEventName(event), properties);

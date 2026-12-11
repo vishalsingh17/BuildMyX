@@ -10,6 +10,8 @@
   navigation
     .querySelector("a.md-nav__link--active")
     ?.setAttribute("aria-current", "page");
+
+  const desktopMedia = matchMedia("(min-width: 76.25em)");
   const reflect = () => {
     toggle.setAttribute("aria-expanded", String(drawer.checked));
     toggle.setAttribute(
@@ -17,27 +19,39 @@
       drawer.checked ? "Close lesson navigation" : "Open lesson navigation",
     );
   };
-  drawer.addEventListener("change", reflect);
-  toggle.addEventListener("click", () => {
-    drawer.checked = !drawer.checked;
-    drawer.dispatchEvent(new Event("change", { bubbles: true }));
-    if (drawer.checked) navigation.querySelector(".md-nav__list a")?.focus();
-  });
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && drawer.checked) {
-      drawer.checked = false;
-      drawer.dispatchEvent(new Event("change", { bubbles: true }));
-      toggle.focus();
+  const transitionDrawer = (event) => {
+    switch (event.type) {
+      case "TOGGLE":
+        if (desktopMedia.matches) return;
+        drawer.checked = !drawer.checked;
+        drawer.dispatchEvent(new Event("change", { bubbles: true }));
+        if (drawer.checked)
+          navigation.querySelector(".md-nav__list a")?.focus();
+        break;
+      case "ESCAPE":
+        if (!drawer.checked) return;
+        drawer.checked = false;
+        drawer.dispatchEvent(new Event("change", { bubbles: true }));
+        toggle.focus();
+        break;
+      case "VIEWPORT_DESKTOP":
+        if (!drawer.checked) return;
+        drawer.checked = false;
+        drawer.dispatchEvent(new Event("change", { bubbles: true }));
+        break;
     }
+  };
+
+  drawer.addEventListener("change", reflect);
+  toggle.addEventListener("click", () => transitionDrawer({ type: "TOGGLE" }));
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") transitionDrawer({ type: "ESCAPE" });
   });
   search?.addEventListener("click", () =>
     document.querySelector(".md-search__button")?.click(),
   );
-  matchMedia("(min-width: 76.25em)").addEventListener("change", (event) => {
-    if (event.matches) {
-      drawer.checked = false;
-      drawer.dispatchEvent(new Event("change", { bubbles: true }));
-    }
+  desktopMedia.addEventListener("change", (event) => {
+    if (event.matches) transitionDrawer({ type: "VIEWPORT_DESKTOP" });
   });
   reflect();
 })();

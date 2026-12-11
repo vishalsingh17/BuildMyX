@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, type FormEvent } from "react";
 import { interests, type Interest } from "@/lib/site-config";
-import { enquiryBusy } from "@/lib/enquiry-machine";
+import { enquiryPresentation } from "@/lib/enquiry-machine";
 import type { Enquiry } from "@/lib/enquiry";
 import { Arrow, CopyIcon } from "./icons";
 import Link from "next/link";
@@ -30,36 +30,16 @@ export function EnquiryForm() {
   } = useEnquiry();
   const { values, errors, phase } = state;
   const interest = values.interest;
-  const busy = enquiryBusy(state);
-  const failed = phase.tag === "deliveryUnconfirmed";
-  const manualCopy = phase.tag === "manualCopy";
-  const prepared =
-    (phase.tag === "copying" ||
-      phase.tag === "copied" ||
-      phase.tag === "manualCopy") &&
-    phase.attempt.revision === state.revision
-      ? phase.message
-      : "";
-  const status =
-    phase.tag === "submitted"
-      ? phase.result.saved
-        ? `Your enquiry has been received and saved. We’ll review it and get back to you. Reference: ${phase.result.reference}.`
-        : `Your enquiry has been submitted to BuildMyX.${phase.result.confirmationSent ? " A confirmation email has also been sent." : " An email confirmation could not be confirmed; you don’t need to submit again."}${phase.result.reference ? ` Reference: ${phase.result.reference}.` : ""}`
-      : phase.tag === "deliveryUnconfirmed"
-        ? phase.message
-        : phase.tag === "copied"
-          ? "Enquiry copied to your clipboard. It hasn’t been sent. You can also select the message below."
-          : phase.tag === "manualCopy"
-            ? "Your enquiry is ready below. Automatic copying wasn’t available. Select the message and copy it manually; it hasn’t been sent."
-            : "";
+  const { busy, failed, prepared, status, shouldFocusManualCopy } =
+    enquiryPresentation(state);
   const form = useRef<HTMLFormElement>(null);
   const preparedField = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
-    if (manualCopy && prepared) {
+    if (shouldFocusManualCopy) {
       preparedField.current?.focus();
       preparedField.current?.select();
     }
-  }, [manualCopy, prepared]);
+  }, [shouldFocusManualCopy]);
   const submit = async (
     event?: FormEvent<HTMLFormElement>,
     copyOnly = false,

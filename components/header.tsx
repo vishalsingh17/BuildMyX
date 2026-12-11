@@ -2,16 +2,16 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useReducer, useRef } from "react";
 import { Arrow } from "./icons";
 import { Brand } from "./brand";
 import { EnquiryLink } from "./enquiry-link";
 import { useEnquiry } from "./enquiry-provider";
+import { headerReducer, initialHeaderState } from "@/lib/header-machine";
 import { serviceNames, servicePaths, type Interest } from "@/lib/site-config";
 
 export function Header() {
   const pathname = usePathname();
-  const previousPath = useRef(pathname);
   const { interest, setInterest } = useEnquiry();
   const pageInterests: Record<string, Interest> = {
     "/services/ai/": "ai",
@@ -34,57 +34,70 @@ export function Header() {
     { name: "Learn ↗", href: "/learn/", newTab: true },
     { name: "Contact", href: `/?interest=${pageInterest}#enquire` },
   ];
-  const [open, setOpen] = useState(false);
+  const [state, dispatch] = useReducer(
+    headerReducer,
+    pathname,
+    initialHeaderState,
+  );
+  const open = state.menu === "open";
   const button = useRef<HTMLButtonElement>(null);
   const nav = useRef<HTMLElement>(null);
+
   useEffect(() => {
-    if (previousPath.current !== pathname) {
-      setOpen(false);
-      previousPath.current = pathname;
-      let target = "main";
-      try {
-        target = window.location.hash
-          ? decodeURIComponent(window.location.hash.slice(1))
-          : "main";
-      } catch {
-        /* Malformed fragments fall back to the page heading. */
-      }
-      document.getElementById(target)?.focus({ preventScroll: true });
-    }
+    dispatch({ type: "PATH_CHANGED", pathname, hash: window.location.hash });
   }, [pathname]);
+
   useEffect(() => {
     if (!open) return;
-    nav.current?.querySelector<HTMLAnchorElement>("a")?.focus();
     const dismiss = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        button.current?.focus();
-      }
+      if (event.key === "Escape")
+        dispatch({ type: "CLOSE_MENU", reason: "escape" });
     };
     document.addEventListener("keydown", dismiss);
     return () => document.removeEventListener("keydown", dismiss);
   }, [open]);
+
   useEffect(() => {
     const media = matchMedia("(min-width: 1000px)");
-    const close = () => {
-      if (media.matches) setOpen(false);
-    };
-    media.addEventListener("change", close);
-    return () => media.removeEventListener("change", close);
+    const update = () =>
+      dispatch({ type: "VIEWPORT_CHANGE", desktop: media.matches });
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
   }, []);
+
+  useEffect(() => {
+    const intent = state.focusIntent;
+    if (intent.kind === "none") return;
+    if (intent.kind === "menuFirstLink") {
+      nav.current?.querySelector<HTMLAnchorElement>("a")?.focus();
+      return;
+    }
+    if (intent.kind === "menuToggle") {
+      button.current?.focus();
+      return;
+    }
+    if (intent.timing === "sync") {
+      document.getElementById(intent.id)?.focus({ preventScroll: true });
+      return;
+    }
+    const frame = requestAnimationFrame(() =>
+      document.getElementById(intent.id)?.focus({ preventScroll: true }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [state.focusIntent]);
+
   const selected = (href: string) =>
     pathname.replace(/\/$/, "") === href.replace(/\/$/, "")
       ? ("page" as const)
       : undefined;
   const navigate = (href: string) => {
-    setOpen(false);
     if (href.includes("interest=")) setInterest(pageInterest);
-    if (pathname === "/" && href.includes("#"))
-      requestAnimationFrame(() =>
-        document
-          .getElementById(href.split("#")[1])
-          ?.focus({ preventScroll: true }),
-      );
+    if (pathname === "/" && href.includes("#")) {
+      dispatch({ type: "SAME_PAGE_HASH", id: href.split("#")[1] });
+      return;
+    }
+    dispatch({ type: "CLOSE_MENU", reason: "navigate" });
   };
   return (
     <header className="site-header">
@@ -120,7 +133,7 @@ export function Header() {
           aria-expanded={open}
           aria-controls="mobile-navigation"
           aria-label={open ? "Close navigation" : "Open navigation"}
-          onClick={() => setOpen(!open)}
+          onClick={() => dispatch({ type: "TOGGLE_MENU" })}
         >
           <span className={open ? "menu-lines is-open" : "menu-lines"} />
         </button>
@@ -136,7 +149,7 @@ export function Header() {
             !event.currentTarget.contains(event.relatedTarget as Node) &&
             event.relatedTarget !== button.current
           )
-            setOpen(false);
+            dispatch({ type: "CLOSE_MENU", reason: "blur" });
         }}
       >
         {links.map(({ name, href, newTab }) => (

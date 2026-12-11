@@ -1,9 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useDeferredValue, useState } from "react";
+import { useDeferredValue, useReducer } from "react";
 import { Arrow } from "./icons";
 import { referenceCategories } from "@/lib/reference-catalog";
+import {
+  initialReferenceDirectoryState,
+  referenceDirectoryReducer,
+} from "@/lib/reference-machine";
 
 export interface DirectoryFamily {
   id: string;
@@ -25,8 +29,11 @@ export function ReferenceDirectory({
   families: DirectoryFamily[];
   initialQuery?: string;
 }) {
-  const [query, setQuery] = useState(initialQuery);
-  const [category, setCategory] = useState("");
+  const [{ query, category }, dispatch] = useReducer(
+    referenceDirectoryReducer,
+    initialQuery,
+    initialReferenceDirectoryState,
+  );
   const needle = useDeferredValue(query.trim().toLocaleLowerCase());
   const words = needle.split(/\s+/).filter(Boolean);
   const matches = families.filter(
@@ -60,7 +67,9 @@ export function ReferenceDirectory({
             value={query}
             autoComplete="off"
             placeholder="Python, React, PostgreSQL…"
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) =>
+              dispatch({ type: "SET_QUERY", query: event.target.value })
+            }
           />
         </div>
         <div>
@@ -68,7 +77,9 @@ export function ReferenceDirectory({
           <select
             id="reference-category"
             value={category}
-            onChange={(event) => setCategory(event.target.value)}
+            onChange={(event) =>
+              dispatch({ type: "SET_CATEGORY", category: event.target.value })
+            }
           >
             <option value="">All fields</option>
             {categories.map((name) => (
@@ -82,10 +93,7 @@ export function ReferenceDirectory({
           <button
             type="button"
             className="reference-reset"
-            onClick={() => {
-              setQuery("");
-              setCategory("");
-            }}
+            onClick={() => dispatch({ type: "CLEAR" })}
           >
             Clear filters
           </button>
@@ -142,10 +150,7 @@ export function ReferenceDirectory({
           <button
             type="button"
             className="button"
-            onClick={() => {
-              setQuery("");
-              setCategory("");
-            }}
+            onClick={() => dispatch({ type: "CLEAR" })}
           >
             Show all documentation <Arrow />
           </button>

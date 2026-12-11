@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  canExportReport,
+  exportReportCsv,
   initialReportingState,
   reportingReducer as reduce,
 } from "./reporting-machine";
@@ -34,4 +36,17 @@ test("editing before a report exists keeps a distinct result-free state", () => 
   });
   assert.equal(state.tag, "editedWithoutResult");
   assert.equal(state.result, null);
+});
+test("exportReportCsv only succeeds for currentResult and blocks stale or empty states", () => {
+  const sample = initialReportingState();
+  assert.equal(canExportReport(sample), false);
+  assert.equal(exportReportCsv(sample), null);
+
+  const current = reduce(sample, { type: "RUN" });
+  assert.equal(canExportReport(current), true);
+  assert.match(exportReportCsv(current) ?? "", /4200\.00/);
+
+  const stale = reduce(current, { type: "EDIT", index: 0, amount: "1500.00" });
+  assert.equal(canExportReport(stale), false);
+  assert.equal(exportReportCsv(stale), null);
 });
